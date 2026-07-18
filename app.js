@@ -1,4 +1,5 @@
-const APP_VERSION = "2.7.132";
+// Copyright © 2026 Playdrian. All rights reserved. See LICENSE.
+const APP_VERSION = "2.7.133";
 const { buildRichDemoWaveHistory, derivePersonaEffortWaveMetrics } = globalThis.TsunamiWaveMetrics;
 const { PERSONA_EFFORT_WAVE_LAYOUT_DEFAULTS, layoutPersonaEffortWaves } = globalThis.TsunamiWaveLayout;
 const { dispersiveWavePath } = globalThis.TsunamiWavePhysics;
@@ -1543,7 +1544,7 @@ function renderCompactRail(immersiveOnboarding = false) {
           </div>
           <a class="rail-brand-signature" href="https://github.com/playdrian" target="_blank" rel="noreferrer">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.6a9.6 9.6 0 0 0-3.03 18.71c.48.09.66-.21.66-.47v-1.68c-2.69.59-3.26-1.14-3.26-1.14-.44-1.12-1.08-1.42-1.08-1.42-.88-.6.07-.59.07-.59.97.07 1.48 1 1.48 1 .87 1.48 2.27 1.05 2.82.8.09-.62.34-1.05.61-1.29-2.14-.24-4.4-1.07-4.4-4.75 0-1.05.38-1.91 1-2.58-.1-.24-.43-1.22.09-2.54 0 0 .81-.26 2.64.99A9.16 9.16 0 0 1 12 7.41c.82 0 1.63.11 2.4.32 1.83-1.25 2.64-.99 2.64-.99.52 1.32.19 2.3.09 2.54.62.67 1 1.53 1 2.58 0 3.69-2.26 4.5-4.41 4.74.35.3.65.88.65 1.78v2.46c0 .26.18.57.67.47A9.6 9.6 0 0 0 12 2.6Z" /></svg>
-            <span>by Playdrian</span>
+            <span>© 2026 Playdrian</span>
           </a>
         </div>
       </div>
@@ -2038,7 +2039,7 @@ function renderOnboardingStage(stage) {
     return `
       <a class="onboarding-signature" href="https://github.com/playdrian" target="_blank" rel="noreferrer" aria-label="Visit Playdrian on GitHub">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.6a9.6 9.6 0 0 0-3.03 18.71c.48.09.66-.21.66-.47v-1.68c-2.69.59-3.26-1.14-3.26-1.14-.44-1.12-1.08-1.42-1.08-1.42-.88-.6.07-.59.07-.59.97.07 1.48 1 1.48 1 .87 1.48 2.27 1.05 2.82.8.09-.62.34-1.05.61-1.29-2.14-.24-4.4-1.07-4.4-4.75 0-1.05.38-1.91 1-2.58-.1-.24-.43-1.22.09-2.54 0 0 .81-.26 2.64.99A9.16 9.16 0 0 1 12 7.41c.82 0 1.63.11 2.4.32 1.83-1.25 2.64-.99 2.64-.99.52 1.32.19 2.3.09 2.54.62.67 1 1.53 1 2.58 0 3.69-2.26 4.5-4.41 4.74.35.3.65.88.65 1.78v2.46c0 .26.18.57.67.47A9.6 9.6 0 0 0 12 2.6Z" /></svg>
-        <span>by Playdrian</span>
+        <span>© 2026 Playdrian</span>
       </a>
       <div class="onboarding-copy onboarding-welcome">
         <span class="onboarding-fish-lane" aria-hidden="true">
