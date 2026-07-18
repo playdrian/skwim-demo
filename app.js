@@ -1,4 +1,4 @@
-const APP_VERSION = "2.7.131";
+const APP_VERSION = "2.7.132";
 const { buildRichDemoWaveHistory, derivePersonaEffortWaveMetrics } = globalThis.TsunamiWaveMetrics;
 const { PERSONA_EFFORT_WAVE_LAYOUT_DEFAULTS, layoutPersonaEffortWaves } = globalThis.TsunamiWaveLayout;
 const { dispersiveWavePath } = globalThis.TsunamiWavePhysics;
@@ -5766,9 +5766,7 @@ function renderRoutineCard(routine, options = {}) {
       <div class="routine-card-symbols">${renderRoutineGlyphRow(routine)}</div>
       <div class="routine-card-actions ${options.management ? "is-management routine-card-footer" : ""}">
         ${options.toggleToday ? `
-          <span class="routine-today-check" aria-hidden="true">
-            <svg viewBox="0 0 20 20" focusable="false"><path d="m5 10 3 3 7-7"></path></svg>
-          </span>
+          <span class="switch-control routine-today-switch ${todaySelected ? "selected" : ""}" aria-hidden="true"><span></span></span>
         ` : options.management ? "" : `
           <button class="${options.management ? "ghost-button" : "primary-button"} compact-button routine-use" type="button" ${actionAttribute} ${options.management ? `aria-label="${escapeAttr(`${localizedCopy(actionLabel)}: ${routine.name || localizedCopy("routine")}`)}"` : ""} ${actionDisabled ? "disabled" : ""}>${actionLabel}</button>
         `}
@@ -5785,6 +5783,11 @@ function renderRoutineCard(routine, options = {}) {
           })}
         ` : ""}
       </div>
+      ${options.toggleToday && active ? `
+        <span class="routine-everyday-cue" aria-hidden="true">
+          <svg viewBox="0 0 24 24" focusable="false"><path d="M18.75 14A7 7 0 1 1 16.35 6.75"></path><path d="M18.75 5.25v4h-4"></path></svg>
+        </span>
+      ` : ""}
     </article>
   `;
 }
@@ -6300,10 +6303,7 @@ function renderCommitmentReview(isFirstPlan = false) {
   const routines = (state.moveStash || [])
     .filter((entry) => moveStashEntryKind(entry) === "routine")
     .sort((a, b) => moveStashEntryTimestamp(b).localeCompare(moveStashEntryTimestamp(a)));
-  const selectedRoutineIds = new Set((ritualDraft.commitments || [])
-    .map((move) => move.origin_stash_id)
-    .filter(Boolean));
-  const selectedRoutineCount = routines.filter((routine) => selectedRoutineIds.has(routine.id)).length;
+  const activeRoutineCount = routines.filter((routine) => routine.active !== false).length;
   const toDos = (state.moveStash || [])
     .filter((entry) => moveStashEntryKind(entry) === "todo")
     .sort((a, b) => moveStashEntryTimestamp(b).localeCompare(moveStashEntryTimestamp(a)));
@@ -6312,7 +6312,7 @@ function renderCommitmentReview(isFirstPlan = false) {
     <section class="commitment-review" aria-label="Commitment sources">
       <div class="project-lifecycle-tabs commitment-review-tabs" role="tablist" aria-label="Commitment sources">
         ${renderCommitmentReviewTab("meetings", "Meetings", meetings.length)}
-        ${renderCommitmentReviewTab("routines", "Routines", selectedRoutineCount)}
+        ${renderCommitmentReviewTab("routines", "Routines", activeRoutineCount)}
         ${renderCommitmentReviewTab("todos", "Todos", toDos.length)}
       </div>
       ${renderCommitmentReviewPanel("meetings", renderCalendarCommitmentStage(isFirstPlan))}
