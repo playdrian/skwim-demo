@@ -1,8 +1,14 @@
 // Copyright © 2026 Playdrian. All rights reserved. See LICENSE.
-const APP_VERSION = "2.7.133";
+const APP_VERSION = "2.7.167";
+if ("scrollRestoration" in history) history.scrollRestoration = "manual";
 const { buildRichDemoWaveHistory, derivePersonaEffortWaveMetrics } = globalThis.TsunamiWaveMetrics;
 const { PERSONA_EFFORT_WAVE_LAYOUT_DEFAULTS, layoutPersonaEffortWaves } = globalThis.TsunamiWaveLayout;
 const { dispersiveWavePath } = globalThis.TsunamiWavePhysics;
+const {
+  choosePersonaConstellation,
+  constellationViewBox,
+  personaConstellationStarfield,
+} = globalThis.SkwimPersonaConstellations;
 const { PERSONA_SYMBOL_COLORS, PERSONA_SYMBOL_COLOR_VALUES, renderPersonaMarker, renderPersonaSymbol } = globalThis.TsunamiPersonaSymbols;
 const {
   copyMoveForDate,
@@ -47,6 +53,7 @@ const COMPLETION_RELOAD_MOSAIC_DURATION = 1900;
 const COMPLETION_RELOAD_MOSAIC_PAN_DURATION = 960;
 const RITUAL_MOVE_ADDED_FEEDBACK_DURATION = 2400;
 const COMPLETION_COPY_SESSION_KEY = "skwim-completion-copy-id";
+const PERSONA_CONSTELLATION_SESSION_KEY = "skwim-persona-constellation-id";
 const COMPLETION_COPY_OPTIONS = [
   { id: "youre-done", heading: "You’re done.", subheading: "Nice one." },
   { id: "zingo", heading: "Zingo.", subheading: "That was the last one." },
@@ -759,6 +766,7 @@ let activeRitual = null;
 let overlayScrollPosition = null;
 let ritualPanelEntering = false;
 let ritualStep = 0;
+let pendingPlanningStageFocus = "";
 let ritualDraft = {};
 let ritualMoveFeedbackTimer;
 let moveStashRoutineFeedbackTimer;
@@ -778,9 +786,10 @@ let completionReloadMosaicStartedAt = 0;
 let todayFlowAnimations = [];
 let todayFlowScrollAnimationFrame = 0;
 let livingWaveAnimationFrame = 0;
-let selectedPersonaCurrentId = "";
 let selectedMoveSizeShortcut = "move_size_1";
 let previewedPersonaCurrentId = "";
+let selectedPersonaConstellation = null;
+let personaConstellationHasEntered = false;
 let selectedPlanningRingDetailId = "";
 let previewedPlanningRingDetailId = "";
 let calendarState = { status: "idle", events: [], error: "", providerErrors: [] };
@@ -1043,6 +1052,9 @@ function normalizeLog(date, log = {}, personaIdByName = {}, projects = []) {
     skipped_routine_ids: Array.isArray(source.skipped_routine_ids)
       ? source.skipped_routine_ids.map(String).filter(Boolean)
       : [],
+    scheduled_routine_ids: Array.isArray(source.scheduled_routine_ids)
+      ? source.scheduled_routine_ids.map(String).filter(Boolean)
+      : null,
     maintenance_body_color: source.maintenance_body_color || "yellow",
     maintenance_obligations_color: source.maintenance_obligations_color || "yellow",
     maintenance_relationships_color: source.maintenance_relationships_color || "yellow",
@@ -1118,6 +1130,7 @@ function persistState(mutator) {
 }
 
 function getDailyLog(date = selectedDate) {
+  let changed = false;
   if (!state.dailyLogs[date]) {
     const yesterday = new Date(byDate(date));
     yesterday.setDate(yesterday.getDate() - 1);
@@ -1129,9 +1142,15 @@ function getDailyLog(date = selectedDate) {
       capacity_color: "yellow",
       planned_capacity_points: typicalCapacity,
       first_action: previous?.reflection_first_tomorrow || "",
+      scheduled_routine_ids: routineScheduleSnapshotIds(),
     }, {}, state.projects);
-    saveState();
+    changed = true;
   }
+  if (!Array.isArray(state.dailyLogs[date].scheduled_routine_ids)) {
+    state.dailyLogs[date].scheduled_routine_ids = routineScheduleSnapshotIds();
+    changed = true;
+  }
+  if (changed) saveState();
   return state.dailyLogs[date];
 }
 
@@ -1374,6 +1393,12 @@ function escapeAttr(value) {
   return escapeHtml(value).replace(/`/g, "&#096;");
 }
 
+function resetEntryScrollPosition() {
+  const scrollToTop = () => window.scrollTo({ top: 0, left: 0, behavior: "auto" });
+  scrollToTop();
+  requestAnimationFrame(scrollToTop);
+}
+
 function render(options = {}) {
   const { autoFocus = true, preserveRitualScroll = false } = options;
   const previousRitualScrollTop = preserveRitualScroll
@@ -1544,7 +1569,7 @@ function renderCompactRail(immersiveOnboarding = false) {
           </div>
           <a class="rail-brand-signature" href="https://github.com/playdrian" target="_blank" rel="noreferrer">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.6a9.6 9.6 0 0 0-3.03 18.71c.48.09.66-.21.66-.47v-1.68c-2.69.59-3.26-1.14-3.26-1.14-.44-1.12-1.08-1.42-1.08-1.42-.88-.6.07-.59.07-.59.97.07 1.48 1 1.48 1 .87 1.48 2.27 1.05 2.82.8.09-.62.34-1.05.61-1.29-2.14-.24-4.4-1.07-4.4-4.75 0-1.05.38-1.91 1-2.58-.1-.24-.43-1.22.09-2.54 0 0 .81-.26 2.64.99A9.16 9.16 0 0 1 12 7.41c.82 0 1.63.11 2.4.32 1.83-1.25 2.64-.99 2.64-.99.52 1.32.19 2.3.09 2.54.62.67 1 1.53 1 2.58 0 3.69-2.26 4.5-4.41 4.74.35.3.65.88.65 1.78v2.46c0 .26.18.57.67.47A9.6 9.6 0 0 0 12 2.6Z" /></svg>
-            <span>© 2026 Playdrian</span>
+            <span>Playdrian</span>
           </a>
         </div>
       </div>
@@ -1674,7 +1699,7 @@ function livingWaveOptions(element) {
     tileCycles: 3,
     startX: -30,
     endX: 1030,
-    bottomY: 448,
+    bottomY: Number(element.dataset.livingWaveBottomY || 528),
     pointSpacing: 12,
   };
 }
@@ -2039,7 +2064,7 @@ function renderOnboardingStage(stage) {
     return `
       <a class="onboarding-signature" href="https://github.com/playdrian" target="_blank" rel="noreferrer" aria-label="Visit Playdrian on GitHub">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.6a9.6 9.6 0 0 0-3.03 18.71c.48.09.66-.21.66-.47v-1.68c-2.69.59-3.26-1.14-3.26-1.14-.44-1.12-1.08-1.42-1.08-1.42-.88-.6.07-.59.07-.59.97.07 1.48 1 1.48 1 .87 1.48 2.27 1.05 2.82.8.09-.62.34-1.05.61-1.29-2.14-.24-4.4-1.07-4.4-4.75 0-1.05.38-1.91 1-2.58-.1-.24-.43-1.22.09-2.54 0 0 .81-.26 2.64.99A9.16 9.16 0 0 1 12 7.41c.82 0 1.63.11 2.4.32 1.83-1.25 2.64-.99 2.64-.99.52 1.32.19 2.3.09 2.54.62.67 1 1.53 1 2.58 0 3.69-2.26 4.5-4.41 4.74.35.3.65.88.65 1.78v2.46c0 .26.18.57.67.47A9.6 9.6 0 0 0 12 2.6Z" /></svg>
-        <span>© 2026 Playdrian</span>
+        <span>Playdrian</span>
       </a>
       <div class="onboarding-copy onboarding-welcome">
         <span class="onboarding-fish-lane" aria-hidden="true">
@@ -2076,7 +2101,7 @@ function renderOnboardingStage(stage) {
       <div class="onboarding-copy onboarding-model">
         <span class="onboarding-kicker">How Skwim works</span>
         <h1 id="onboarding-title">What you do shapes who you become.</h1>
-        <p>Build toward your Persona by finishing Projects, one Move at a time.</p>
+        <p>Build towards your Personas by finishing Projects, one Move at a time.</p>
         <div class="onboarding-navigated-surface onboarding-navigated-surface-model">
           ${renderOnboardingArrow("previous")}
           <div class="onboarding-model-path" aria-label="Persona leads to Project leads to Move">
@@ -2413,9 +2438,14 @@ function renderCalendarWarning(errors) {
 }
 
 function renderCalendarEvents(events) {
-  if (!events.length) return `<div class="calendar-message" role="status">No meetings today.</div>`;
-  const featured = featuredCalendarEvent(events);
-  const agendaEvents = featured ? events.filter((event) => String(event.id) !== String(featured.id)) : events;
+  const displayEvents = isSampleWorkspaceMode(state.settings.workspace_mode)
+    ? demoCalendarEvents(selectedDate)
+    : events;
+  if (!displayEvents.length) return `<div class="calendar-message" role="status">No meetings today.</div>`;
+  const featured = featuredCalendarEvent(displayEvents);
+  const agendaEvents = featured
+    ? displayEvents.filter((event) => String(event.id) !== String(featured.id))
+    : displayEvents;
   return `
     ${featured ? renderFeaturedCalendarEvent(featured) : ""}
     <div class="calendar-event-list">
@@ -2445,6 +2475,9 @@ function renderCalendarEvents(events) {
 }
 
 function featuredCalendarEvent(events) {
+  if (isSampleWorkspaceMode(state.settings.workspace_mode)) {
+    return events.find((event) => event.id === "demo-calendar-studio") || null;
+  }
   const now = Date.now();
   const current = events.find((event) => {
     const start = new Date(event.start).getTime();
@@ -2622,12 +2655,16 @@ function demoCalendarEvents(date) {
     start.setHours(hour, minute, 0, 0);
     return eventWindow(start, duration);
   };
-  const nextQuarterHour = () => {
+  const nextDemoMeeting = () => {
     const cachedStart = demoCalendarUpcomingStarts.get(date);
-    const start = cachedStart ? new Date(cachedStart) : new Date();
-    if (!cachedStart) {
+    const now = new Date();
+    const cachedDate = cachedStart ? new Date(cachedStart) : null;
+    const start = cachedDate && cachedDate.getTime() > now.getTime()
+      ? cachedDate
+      : now;
+    if (!cachedDate || cachedDate.getTime() <= now.getTime()) {
       start.setSeconds(0, 0);
-      start.setMinutes((Math.floor(start.getMinutes() / 15) + 2) * 15);
+      start.setMinutes(start.getMinutes() + 15);
       demoCalendarUpcomingStarts.set(date, start.toISOString());
     }
     return eventWindow(start, 50);
@@ -2636,7 +2673,7 @@ function demoCalendarEvents(date) {
     const [start, end] = timeWindow;
     return { id, provider, title, start, end, allDay: false, ...extras };
   };
-  const proposalFeedbackWindow = date === today() ? nextQuarterHour() : atTime(15, 30, 50);
+  const proposalFeedbackWindow = date === today() ? nextDemoMeeting() : atTime(15, 30, 50);
   return [
     event("demo-calendar-walk", "google", "Dissertation writing block", atTime(8, 30, 60), {
       location: "Campus library",
@@ -3368,7 +3405,10 @@ function renderTodayDashboard(log, context = currentTodayMoveContext(log)) {
         ${allMovesComplete ? completionAmbientPulseMarkup(orderedMoves) : ""}
         <div class="execution-hero-main">
           ${nextMove ? `
-            <span class="execution-project-label" ${nextProject ? "data-user-copy" : ""} title="${escapeAttr(nextProject?.title || "Unassigned")}">${escapeHtml(nextProject?.title || "Unassigned")}</span>
+            <span class="execution-project-label" ${nextProject ? "data-user-copy" : ""} title="${escapeAttr(nextProject?.title || "Unassigned")}">
+              <span class="execution-project-mark" aria-hidden="true">${railIcon("projects")}</span>
+              <span class="execution-project-label-text">${escapeHtml(nextProject?.title || "Unassigned")}</span>
+            </span>
             <div class="today-focus-primary">
               ${renderMoveGlyph(nextMove, nextProject, { symbolCue: "crest" })}
               <h3 id="today-focus-title" data-user-copy title="${escapeAttr(nextMove.description)}">${escapeHtml(nextMove.description)}</h3>
@@ -4293,16 +4333,15 @@ function renderDirection() {
   return `
     ${header("Personas", "Personas are identities you cultivate by completing Projects.", hasPersonas ? "New" : "")}
     <div class="content-grid">
-      <section class="direction-section">
-        <div class="direction-grid">
-          ${hasPersonas ? state.personas.map(renderPersonaCard).join("") : `<div class="empty-state prerequisite-state"><span class="eyebrow">Go to Moves</span><h3>Define your first Persona</h3><p>Choose who you want to become, then create a Project and Move that help you become that person.</p><button class="primary-button" data-section="today">Go to Moves</button></div>`}
-        </div>
-      </section>
-      ${hasPersonas ? renderDirectionBoard() : ""}
+      ${hasPersonas
+        ? renderDirectionBoard()
+        : `<div class="empty-state prerequisite-state"><span class="eyebrow">Go to Moves</span><h3>Define your first Persona</h3><p>Choose who you want to become, then create a Project and Move that help you become that person.</p><button class="primary-button" data-section="today">Go to Moves</button></div>`}
     </div>
   `;
 }
 
+// Preserved as the recoverable Persona object-card reference documented in
+// CARD_SURFACE_DESIGN.md. The Personas page intentionally does not render it.
 function renderPersonaCard(persona) {
   const name = escapeHtml(persona.name);
   const activeProjectCount = state.projects.filter((project) => project.persona_id === persona.id && String(project.status).toLowerCase() === "active").length;
@@ -4327,7 +4366,77 @@ function renderPersonaCard(persona) {
   `;
 }
 
+function personaConstellationForPage() {
+  if (selectedPersonaConstellation) return selectedPersonaConstellation;
+  let previousConstellationId = "";
+  try {
+    previousConstellationId = sessionStorage.getItem(PERSONA_CONSTELLATION_SESSION_KEY) || "";
+  } catch {
+    previousConstellationId = "";
+  }
+  selectedPersonaConstellation = choosePersonaConstellation(previousConstellationId, Math.random());
+  try {
+    sessionStorage.setItem(PERSONA_CONSTELLATION_SESSION_KEY, selectedPersonaConstellation.id);
+  } catch {
+    // A private browsing policy may make sessionStorage unavailable. The
+    // page-scoped choice still remains stable for this document lifetime.
+  }
+  return selectedPersonaConstellation;
+}
+
+function fitPersonaConstellation(constellation) {
+  const source = constellationViewBox(constellation, 6);
+  const target = { x: 24, y: 12, width: 452, height: 158 };
+  const scale = Math.min(target.width / source.width, target.height / source.height);
+  const translateX = target.x + ((target.width - (source.width * scale)) / 2) - (source.x * scale);
+  const translateY = target.y + ((target.height - (source.height * scale)) / 2) - (source.y * scale);
+  return {
+    scale,
+    transform: `translate(${translateX.toFixed(3)} ${translateY.toFixed(3)}) scale(${scale.toFixed(5)})`,
+  };
+}
+
+function renderPersonaConstellationSky() {
+  const constellation = personaConstellationForPage();
+  const backgroundStars = personaConstellationStarfield(constellation.id);
+  const fitted = fitPersonaConstellation(constellation);
+  const shouldEnter = !personaConstellationHasEntered;
+  personaConstellationHasEntered = true;
+  return `
+    <div class="persona-constellation-sky ${shouldEnter ? "is-entering" : "is-settled"}" data-persona-constellation-sky data-constellation-id="${escapeAttr(constellation.id)}">
+      <svg class="persona-constellation-field" viewBox="0 0 1000 280" preserveAspectRatio="xMidYMid slice" aria-hidden="true" focusable="false">
+        ${backgroundStars.map((star) => `
+          <circle class="persona-constellation-background-star" cx="${star.x}" cy="${star.y}" r="${star.radius}" style="--constellation-star-opacity:${star.opacity};--constellation-star-delay:${star.delay}ms"></circle>
+        `).join("")}
+      </svg>
+      <div class="persona-constellation-feature">
+        <svg class="persona-constellation-figure" viewBox="0 0 500 182" role="img" aria-label="${escapeAttr(constellation.name)}" focusable="false">
+          <g class="persona-constellation-lines" transform="${fitted.transform}">
+            ${constellation.lines.map(([startIndex, endIndex], index) => {
+              const start = constellation.stars[startIndex];
+              const end = constellation.stars[endIndex];
+              return `<line pathLength="1" x1="${start[0]}" y1="${start[1]}" x2="${end[0]}" y2="${end[1]}" style="--constellation-line-delay:${Math.min(420, index * 42)}ms"></line>`;
+            }).join("")}
+          </g>
+          <g class="persona-constellation-stars" transform="${fitted.transform}">
+            ${constellation.stars.map((star, index) => {
+              const radius = Number((star[2] / fitted.scale).toFixed(4));
+              const isAnchor = index === constellation.anchor;
+              return `
+                ${isAnchor ? `<circle class="persona-constellation-anchor-halo" cx="${star[0]}" cy="${star[1]}" r="${Number((8.5 / fitted.scale).toFixed(4))}"></circle>` : ""}
+                <circle class="persona-constellation-star ${isAnchor ? "is-anchor" : ""}" cx="${star[0]}" cy="${star[1]}" r="${radius}" style="--constellation-point-delay:${Math.min(360, index * 34)}ms"></circle>
+              `;
+            }).join("")}
+          </g>
+        </svg>
+      </div>
+    </div>
+  `;
+}
+
 function renderDirectionBoard() {
+  const plotViewBoxHeight = 520;
+  const plotFloor = 528;
   const metrics = personaEffortWaveMetrics();
   const prefersReducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
   const orderedVisuals = layoutPersonaEffortWaves(metrics, {
@@ -4350,17 +4459,18 @@ function renderDirectionBoard() {
   return `
     <section class="direction-board" aria-label="Persona effort waves for ${escapeAttr(monthLabel)}">
       <div class="persona-current" data-persona-current>
+        ${renderPersonaConstellationSky()}
         <div class="persona-current-plot">
-          <svg class="persona-current-svg" viewBox="0 0 1000 420" preserveAspectRatio="none" role="img" aria-label="${escapeAttr(`Persona effort currents from top to bottom. ${chartSummary}. Higher currents represent more completed Move points all time. Nearby and tied totals are separated for readability, so the cards give the exact values. Faster currents represent more completed Move points in ${monthLabel}; monthly totals are normalized into six calm-to-lively cadence bands, and ties share a cadence. Every current shares the same swell size and wavelength. Phase and overlap are ambient.`)}">
+          <svg class="persona-current-svg" viewBox="0 0 1000 ${plotViewBoxHeight}" preserveAspectRatio="none" role="img" aria-label="${escapeAttr(`Persona effort currents from top to bottom. ${chartSummary}. Higher currents represent more completed Move points all time. Nearby and tied totals are separated for readability, so the cards give the exact values. Faster currents represent more completed Move points in ${monthLabel}; monthly totals are normalized into six calm-to-lively cadence bands, and ties share a cadence. Every current shares the same swell size and wavelength. Phase and overlap are ambient.`)}">
             <defs>
               ${layerVisuals.map((metric, index) => {
                 const crestTop = metric.baseline - metric.amplitude;
                 const isBottomCurrent = metric.gapBelow == null;
                 const gapBelow = metric.gapBelow ?? Math.max(80, 420 - metric.baseline);
-                const depthEnd = Math.min(448, metric.baseline + Math.max(38, Math.min(58, gapBelow * 0.72)));
+                const depthEnd = Math.min(plotViewBoxHeight, metric.baseline + Math.max(38, Math.min(58, gapBelow * 0.72)));
                 const fillEnd = isBottomCurrent
-                  ? 448
-                  : Math.min(448, metric.baseline + Math.max(108, gapBelow * 1.85));
+                  ? plotViewBoxHeight
+                  : Math.min(plotViewBoxHeight, metric.baseline + Math.max(108, gapBelow * 1.85));
                 return `
                   <linearGradient id="persona-current-depth-${index}" gradientUnits="userSpaceOnUse" x1="0" y1="${Number(crestTop).toFixed(2)}" x2="0" y2="${Number(depthEnd).toFixed(2)}">
                     <stop offset="0%" stop-color="color-mix(in srgb, var(--panel) 82%, #000)" stop-opacity="0.82"></stop>
@@ -4394,13 +4504,13 @@ function renderDirectionBoard() {
                 tileCycles: 3,
                 startX: -30,
                 endX: 1030,
-                bottomY: 448,
+                bottomY: plotFloor,
                 pointSpacing: 12,
                 timeSeconds: prefersReducedMotion ? 0 : livingWaveClockSeconds(),
               });
               return `
                 <g class="persona-current-layer ${metric.gapBelow == null ? "is-bottom-current" : ""}" data-persona-current-layer="${escapeAttr(metric.id)}" data-persona-current-baseline="${Number(metric.baseline).toFixed(2)}" data-persona-current-all-time-points="${metric.allTimePoints}" data-persona-current-month-points="${metric.monthPoints}" data-persona-current-tempo="${Number(metric.tempoFactor).toFixed(4)}" style="--wave-color:${escapeAttr(metric.color)}">
-                  <g class="persona-current-wave-travel" data-living-wave="personas" data-living-wave-baseline="${Number(metric.baseline).toFixed(4)}" data-living-wave-amplitude="${Number(amplitude).toFixed(4)}" data-living-wave-wavelength="${Number(wavelength).toFixed(4)}" data-living-wave-period="${Number(duration).toFixed(4)}" data-living-wave-phase="${Number(phase).toFixed(6)}" data-living-wave-rhythm="${index}">
+                  <g class="persona-current-wave-travel" data-living-wave="personas" data-living-wave-baseline="${Number(metric.baseline).toFixed(4)}" data-living-wave-amplitude="${Number(amplitude).toFixed(4)}" data-living-wave-wavelength="${Number(wavelength).toFixed(4)}" data-living-wave-period="${Number(duration).toFixed(4)}" data-living-wave-phase="${Number(phase).toFixed(6)}" data-living-wave-rhythm="${index}" data-living-wave-bottom-y="${plotFloor}">
                     <path class="persona-current-wave-depth" data-living-wave-fill fill="url(#persona-current-depth-${index})" d="${escapeAttr(wave.fill)}"></path>
                     <path class="persona-current-wave-fill" data-living-wave-fill fill="url(#persona-current-fill-${index})" d="${escapeAttr(wave.fill)}"></path>
                     <path class="persona-current-wave-stroke" data-living-wave-crest fill="none" stroke="${escapeAttr(metric.color)}" d="${escapeAttr(wave.crest)}"></path>
@@ -4409,10 +4519,9 @@ function renderDirectionBoard() {
               `;
             }).join("")}
           </svg>
-        </div>
-        <div class="persona-current-legend" aria-label="Persona effort controls matching currents from top to bottom, highest all-time completed Move points first" data-horizontal-wheel-scroll>
+          <div class="persona-current-legend" aria-label="Persona effort controls matching currents from top to bottom, highest all-time completed Move points first" data-horizontal-wheel-scroll>
           ${orderedVisuals.map((metric) => `
-            <button class="persona-current-key ${colorClass(metric.colorName)}" type="button" data-persona-current-target="${escapeAttr(metric.id)}" aria-pressed="false" aria-label="Highlight ${escapeAttr(metric.name)} wave. ${metric.allTimePoints} completed Move ${metric.allTimePoints === 1 ? "point" : "points"} all time set its vertical position; nearby and tied totals are spaced apart for readability. ${metric.monthPoints} completed Move ${metric.monthPoints === 1 ? "point" : "points"} in ${escapeAttr(monthLabel)} set its relative travel cadence.">
+            <button class="persona-current-key ${colorClass(metric.colorName)}" type="button" data-persona-current-target="${escapeAttr(metric.id)}" aria-label="Edit ${escapeAttr(metric.name)} Persona. ${metric.allTimePoints} completed Move ${metric.allTimePoints === 1 ? "point" : "points"} all time set its wave position; ${metric.monthPoints} completed Move ${metric.monthPoints === 1 ? "point" : "points"} in ${escapeAttr(monthLabel)} set its travel cadence.">
               <span class="persona-current-key-name"><span>${renderPersonaIdentityCue(metric.colorName, "legend")}<strong data-user-copy>${escapeHtml(metric.name)}</strong></span><small>Points</small></span>
               <span class="persona-current-key-values">
                 <span class="persona-current-key-primary"><b>${metric.allTimePoints}</b><span>all time</span></span>
@@ -4420,6 +4529,7 @@ function renderDirectionBoard() {
               </span>
             </button>
           `).join("")}
+          </div>
         </div>
       </div>
     </section>
@@ -5554,11 +5664,27 @@ function routineAvailable(entry) {
   return Boolean(moves.length) && moves.every((move) => activeProjectForMoveStash(move));
 }
 
+function routineHasCompletedRun(routine, commitments = []) {
+  const childIds = routineMoves(routine).map((move) => String(move.id || "")).filter(Boolean);
+  if (!childIds.length) return false;
+  const completedMoves = commitments.filter((move) => move.completed);
+  const completedChildIds = new Set(completedMoves.map((move) => String(move.origin_routine_move_id || "")).filter(Boolean));
+  if (completedChildIds.size) return childIds.every((childId) => completedChildIds.has(childId));
+  return completedMoves.length >= childIds.length;
+}
+
+function routineScheduleSnapshotIds(moveStash = state.moveStash) {
+  return (moveStash || [])
+    .filter((entry) => moveStashEntryKind(entry) === "routine" && entry.active !== false)
+    .map((entry) => String(entry.id));
+}
+
 function activeRoutinesForPlanning(log = {}) {
   const skippedIds = new Set((log.skipped_routine_ids || []).map(String));
+  const scheduledIds = new Set((log.scheduled_routine_ids || []).map(String));
   const commitments = log.commitments || [];
   return (state.moveStash || []).filter((entry) => {
-    if (moveStashEntryKind(entry) !== "routine" || entry.active === false || skippedIds.has(String(entry.id))) return false;
+    if (moveStashEntryKind(entry) !== "routine" || !scheduledIds.has(String(entry.id)) || skippedIds.has(String(entry.id))) return false;
     const routineCommitments = commitments.filter((move) => move.origin_stash_id === entry.id);
     if (routineCommitments.length) return routineCommitments.every((move) => !move.completed);
     return !moveStashEntryUsedOnDate(entry, selectedDate);
@@ -5713,7 +5839,11 @@ function renderRoutineCard(routine, options = {}) {
   const savedTodayMoves = (state.dailyLogs[selectedDate]?.commitments || [])
     .filter((move) => move.origin_stash_id === routine.id);
   const savedToday = usedToday || savedTodayMoves.length > 0;
-  const savedTodayCompleted = savedTodayMoves.some((move) => move.completed);
+  const savedTodayCompleted = routineHasCompletedRun(routine, savedTodayMoves);
+  const savedTodayHasUnfinished = savedTodayMoves.some((move) => !move.completed);
+  const displaysCompletion = options.toggleToday
+    ? todayCompleted
+    : Boolean(options.management && savedTodayCompleted);
   const skippedToday = (state.dailyLogs[selectedDate]?.skipped_routine_ids || []).includes(routine.id);
   const scheduleStatus = skippedToday
     ? "Skipped today"
@@ -5749,14 +5879,14 @@ function renderRoutineCard(routine, options = {}) {
     ? "Do today"
     : usedToday ? "Used today" : available ? "Do today" : "Unavailable";
   const actionDisabled = usedToday || !available;
-  const todayToggleDisabled = todaySelected ? todayCompleted : !available;
+  const todayToggleDisabled = !available;
   const cardInteractionAttributes = options.toggleToday
-    ? `data-toggle-routine-for-today="${escapeAttr(routine.id)}" tabindex="${todayToggleDisabled ? "-1" : "0"}" role="switch" aria-checked="${todaySelected}" aria-disabled="${todayToggleDisabled}" aria-label="${escapeAttr(`${routine.name || localizedCopy("routine")}: ${todayCompleted ? localizedCopy("Done today") : localizedCopy("Do today")}`)}"`
+    ? `data-toggle-routine-for-today="${escapeAttr(routine.id)}" tabindex="${todayToggleDisabled ? "-1" : "0"}" role="switch" aria-checked="${todaySelected}" aria-disabled="${todayToggleDisabled}" aria-label="${escapeAttr(`${routine.name || localizedCopy("routine")}: ${todaySelected ? localizedCopy("Skip today") : todayCompleted ? localizedCopy("Do again today") : localizedCopy("Do today")}`)}"`
     : options.management
       ? `data-open-routine="${escapeAttr(routine.id)}" tabindex="0" role="button" aria-label="Edit routine ${escapeAttr(routine.name || "routine")}"`
       : "";
   return `
-    <article class="routine-card ${active ? "is-active" : "is-inactive"} ${todaySelected ? "is-today-selected" : ""} ${options.toggleToday ? "is-planning-inventory" : ""} ${options.management ? `is-management is-stash-${scheduleKind}` : ""} ${todayToggleDisabled && options.toggleToday ? "is-toggle-disabled" : ""} ${recentlyUsed ? "move-added" : ""} ${accentPersona ? colorClass(accentPersona.color) : "project-neutral"}" data-move-stash-result data-move-stash-kind="routine" data-move-stash-search-text="${escapeAttr(searchText)}" ${planningAttributes} data-routine-card="${escapeAttr(routine.id)}" ${cardInteractionAttributes}>
+    <article class="routine-card ${active ? "is-active" : "is-inactive"} ${todaySelected ? "is-today-selected" : ""} ${displaysCompletion ? "is-today-completed" : ""} ${options.toggleToday ? "is-planning-inventory" : ""} ${options.management ? `is-management is-stash-${scheduleKind}` : ""} ${todayToggleDisabled && options.toggleToday ? "is-toggle-disabled" : ""} ${recentlyUsed ? "move-added" : ""} ${accentPersona ? colorClass(accentPersona.color) : "project-neutral"}" data-move-stash-result data-move-stash-kind="routine" data-move-stash-search-text="${escapeAttr(searchText)}" ${planningAttributes} data-routine-card="${escapeAttr(routine.id)}" ${cardInteractionAttributes}>
       <div class="routine-card-copy">
         <strong data-user-copy>${escapeHtml(routine.name || "routine")}</strong>
         ${options.management ? `
@@ -5773,20 +5903,29 @@ function renderRoutineCard(routine, options = {}) {
         `}
         ${options.management ? `
           <span class="routine-card-footer-label" aria-label="Schedule: ${scheduleStatus}">${scheduleStatus}</span>
-          ${renderRoutineSchedulePicker(routine, {
-          active,
-          available,
-          usedToday: savedToday,
-          completedToday: savedTodayCompleted,
-          skippedToday,
-          status: scheduleStatus,
-          kind: scheduleKind,
-          })}
+          <span class="routine-card-footer-actions">
+            ${savedTodayCompleted ? `<span class="routine-completed-cue" role="img" aria-label="Completed today">✓</span>` : ""}
+            ${renderRoutineSchedulePicker(routine, {
+            active,
+            available,
+            usedToday: savedToday,
+            completedToday: savedTodayCompleted,
+            canRepeatToday: savedTodayCompleted && !savedTodayHasUnfinished,
+            skippedToday,
+            status: scheduleStatus,
+            kind: scheduleKind,
+            })}
+          </span>
         ` : ""}
       </div>
-      ${options.toggleToday && active ? `
-        <span class="routine-everyday-cue" aria-hidden="true">
-          <svg viewBox="0 0 24 24" focusable="false"><path d="M18.75 14A7 7 0 1 1 16.35 6.75"></path><path d="M18.75 5.25v4h-4"></path></svg>
+      ${options.toggleToday && (todayCompleted || active) ? `
+        <span class="routine-card-status-cues" aria-hidden="true">
+          ${todayCompleted ? `<span class="routine-completed-cue">✓</span>` : ""}
+          ${active ? `
+            <span class="routine-everyday-cue">
+              <svg viewBox="0 0 24 24" focusable="false"><path d="M18.75 14A7 7 0 1 1 16.35 6.75"></path><path d="M18.75 5.25v4h-4"></path></svg>
+            </span>
+          ` : ""}
         </span>
       ` : ""}
     </article>
@@ -5824,11 +5963,17 @@ function renderRoutineSchedulePicker(routine, options = {}) {
           <span class="routine-schedule-option-label">Skip today</span>
           ${renderRoutineScheduleCheck()}
         </button>
-        <button type="button" role="menuitemcheckbox" aria-checked="${todayChecked}" data-routine-schedule-action="today" data-routine-id="${routineId}" ${!options.available ? "disabled" : ""}>
+        <button type="button" role="menuitemcheckbox" aria-checked="${todayChecked}" data-routine-schedule-action="today" data-routine-id="${routineId}" ${!options.available || options.usedToday ? "disabled" : ""}>
           ${renderRoutineScheduleIcon("today", "routine-schedule-option-icon")}
           <span class="routine-schedule-option-label">Do today</span>
           ${renderRoutineScheduleCheck()}
         </button>
+        ${options.completedToday ? `
+          <button type="button" role="menuitem" data-routine-schedule-action="repeat" data-routine-id="${routineId}" ${!options.available || !options.canRepeatToday ? "disabled" : ""}>
+            ${renderRoutineScheduleIcon("recurring", "routine-schedule-option-icon")}
+            <span class="routine-schedule-option-label">Do again</span>
+          </button>
+        ` : ""}
         <div class="routine-schedule-menu-divider" role="separator" aria-orientation="horizontal"></div>
         <button type="button" role="menuitemcheckbox" aria-checked="${options.active}" data-routine-schedule-action="everyday" data-routine-id="${routineId}">
           ${renderRoutineScheduleIcon("recurring", "routine-schedule-option-icon")}
@@ -6128,35 +6273,46 @@ function renderRitual() {
   const planningStepperClass = activeRitual === "morning" ? " ritual-stepper-planning" : "";
   const isAdjustingCompletedDay = activeRitual === "morning" && Boolean(ritualDraft.morning_completed);
   const promptClass = prompt ? "" : " ritual-panel-no-prompt";
+  const progressLabel = `${ritualStep + 1} of ${steps.length}`;
+  const planningStatus = activeRitual === "morning" ? planningCapacityStatus() : null;
+  const ritualProgress = activeRitual === "morning"
+    ? ""
+    : `<div class="ritual-progress">
+        <span>${escapeHtml(progressLabel)}</span>
+        <button class="small-button" data-action="close-ritual">Exit</button>
+      </div>`;
+  const progressTrack = activeRitual === "morning"
+    ? isAdjustingCompletedDay
+      ? `<nav class="progress-track planning-stage-nav" data-planning-stage-nav aria-label="${escapeAttr(localizedCopy("Daily planning"))}">${steps.map((planningStep, index) => {
+        const current = index === ritualStep;
+        const stageLabel = planningStep.stageLabel || planningStep.title;
+        const accessibleLabel = `${localizedCopy(stageLabel)}: ${localizedCopy(planningStep.title)}`;
+        return `<button class="${current ? "is-current" : ""}" type="button" data-ritual-step-tab="${index}" ${current ? 'aria-current="step"' : ""} tabindex="${current ? "0" : "-1"}" aria-label="${escapeAttr(accessibleLabel)}"><span class="planning-stage-label">${escapeHtml(localizedCopy(stageLabel))}</span><span class="planning-stage-bar" aria-hidden="true"></span></button>`;
+      }).join("")}</nav>`
+      : `<div class="progress-track" aria-hidden="true">${steps.map((planningStep, index) => {
+        const stateClass = `${index < ritualStep ? "is-complete" : ""} ${index === ritualStep ? "is-current" : ""}`.trim();
+        return `<span class="${stateClass}"></span>`;
+      }).join("")}</div>`
+    : `<div class="progress-track"><div style="width: ${((ritualStep + 1) / steps.length) * 100}%"></div></div>`;
   return `
     <div class="ritual-backdrop ${shouldShowImmersiveOnboarding() ? "onboarding-ritual-backdrop" : ""}" role="dialog" aria-modal="true" aria-labelledby="ritual-title">
       <section class="ritual-panel${arrivalClass}${movePlanningClass}${commitmentReviewClass}${promptClass}">
         <div class="ritual-stepper${planningStepperClass}">
-          <div class="ritual-progress">
-            <span>${ritualStep + 1} of ${steps.length}</span>
-            <button class="small-button" data-action="close-ritual">Exit</button>
-          </div>
-          ${activeRitual === "morning"
-            ? `<div class="progress-track"${isAdjustingCompletedDay ? ' aria-label="Daily planning steps"' : ' aria-hidden="true"'}>${steps.map((planningStep, index) => {
-              const stateClass = `${isAdjustingCompletedDay || index < ritualStep ? "is-complete" : ""} ${index === ritualStep ? "is-current" : ""}`.trim();
-              return isAdjustingCompletedDay
-                ? `<button class="${stateClass}" type="button" data-ritual-step-tab="${index}" aria-pressed="${index === ritualStep}" aria-label="Go to ${escapeAttr(planningStep.title)}"></button>`
-                : `<span class="${stateClass}"></span>`;
-            }).join("")}</div>`
-            : `<div class="progress-track"><div style="width: ${((ritualStep + 1) / steps.length) * 100}%"></div></div>`}
+          ${ritualProgress}
+          ${progressTrack}
         </div>
         <h2 id="ritual-title" tabindex="-1">${escapeHtml(step.title)}</h2>
         ${prompt ? `<p>${escapeHtml(prompt)}</p>` : ""}
         <div class="ritual-body">${step.body()}</div>
         <div class="ritual-actions">
           <button class="ghost-button" data-action="ritual-back" ${ritualStep === 0 ? "disabled" : ""}>Back</button>
-          <div class="ritual-footer-status" aria-live="polite">
-            ${overflow
-              ? `<strong>${overflow} ${overflow === 1 ? "point" : "points"} over your limit</strong><span>Remove or resize a Move to continue.</span>`
-              : ritualDraft.capacity_block_message && ritualStep !== 1
-                ? `<span>${escapeHtml(ritualDraft.capacity_block_message)}</span>`
-              : needsFirstMove ? `<strong>Pick at least one Move</strong>` : ""}
-          </div>
+          ${planningStatus
+            ? renderPlanningFooterCapacity(planningStatus, { overflow, needsFirstMove })
+            : `<div class="ritual-footer-status" aria-live="polite">
+                ${overflow
+                  ? `<strong>${overflow} ${overflow === 1 ? "point" : "points"} over your limit</strong><span>Remove or resize a Move to continue.</span>`
+                  : needsFirstMove ? `<strong>Pick at least one Move</strong>` : ""}
+              </div>`}
           <button class="primary-button" data-action="ritual-next" ${actionDisabled ? "disabled" : ""}>${isLastStep ? step.finishLabel || "Save" : step.continueLabel || "Next"}</button>
         </div>
       </section>
@@ -6173,10 +6329,11 @@ function ritualSteps(type) {
 
 function morningSteps() {
   const isFirstPlan = shouldShowImmersiveOnboarding();
+  const isAdjustingCompletedDay = Boolean(ritualDraft.morning_completed);
   return [
     {
-      title: "Check your commitments",
-      prompt: "Select the commitments you need to do today.",
+      stageLabel: "Check",
+      title: "What needs your attention today?",
       continueLabel: "Add Moves",
       canContinue: () => rolloverReviewComplete() && ritualAllocatedPoints() <= planningCapacityCeiling(),
       body: () => `
@@ -6185,16 +6342,16 @@ function morningSteps() {
       `,
     },
     {
-      title: "Add new Moves",
-      prompt: "",
+      stageLabel: "Add",
+      title: "What else matters today?",
       continueLabel: "Choose where to start",
       canContinue: () => Boolean((ritualDraft.commitments || []).length) && ritualAllocatedPoints() <= planningCapacityCeiling(),
       body: () => renderCommitmentProjectStage(),
     },
     {
-      title: "Choose where to start",
-      prompt: "Choose your first Move. Ordering the rest is optional.",
-      finishLabel: "Confirm day",
+      stageLabel: "Choose",
+      title: "Where will you start?",
+      finishLabel: isAdjustingCompletedDay ? "Done" : "Confirm day",
       canFinish: () => Boolean((ritualDraft.commitments || []).length) && ritualAllocatedPoints() <= planningCapacityCeiling(),
       body: () => renderDayConfirmation(),
     },
@@ -6304,7 +6461,7 @@ function renderCommitmentReview(isFirstPlan = false) {
   const routines = (state.moveStash || [])
     .filter((entry) => moveStashEntryKind(entry) === "routine")
     .sort((a, b) => moveStashEntryTimestamp(b).localeCompare(moveStashEntryTimestamp(a)));
-  const activeRoutineCount = routines.filter((routine) => routine.active !== false).length;
+  const scheduledRoutineCount = (ritualDraft.scheduled_routine_ids || []).length;
   const toDos = (state.moveStash || [])
     .filter((entry) => moveStashEntryKind(entry) === "todo")
     .sort((a, b) => moveStashEntryTimestamp(b).localeCompare(moveStashEntryTimestamp(a)));
@@ -6313,7 +6470,7 @@ function renderCommitmentReview(isFirstPlan = false) {
     <section class="commitment-review" aria-label="Commitment sources">
       <div class="project-lifecycle-tabs commitment-review-tabs" role="tablist" aria-label="Commitment sources">
         ${renderCommitmentReviewTab("meetings", "Meetings", meetings.length)}
-        ${renderCommitmentReviewTab("routines", "Routines", activeRoutineCount)}
+        ${renderCommitmentReviewTab("routines", "Routines", scheduledRoutineCount)}
         ${renderCommitmentReviewTab("todos", "Todos", toDos.length)}
       </div>
       ${renderCommitmentReviewPanel("meetings", renderCalendarCommitmentStage(isFirstPlan))}
@@ -6324,7 +6481,7 @@ function renderCommitmentReview(isFirstPlan = false) {
           return renderRoutineCard(routine, {
             planning: true,
             toggleToday: true,
-            todaySelected: Boolean(routineCommitments.length),
+            todaySelected: routineCommitments.some((move) => !move.completed),
             todayCompleted: routineCommitments.some((move) => move.completed),
             usedToday: !skippedToday && moveStashEntryUsedToday(routine, usedOriginIds),
           });
@@ -6900,17 +7057,56 @@ function syncDailyLogCapacity(log, typical = state.settings.typical_daily_capaci
   log.planned_capacity_points = planningCapacityStatus(dailyAllocatedPoints(log), typical).capacity;
 }
 
-function persistLiveAdjustmentMove(move) {
-  const log = activeRitual === "morning" && state.dailyLogs[selectedDate]?.morning_completed
+function liveAdjustmentLog() {
+  return activeRitual === "morning" && state.dailyLogs[selectedDate]?.morning_completed
     ? state.dailyLogs[selectedDate]
     : null;
-  if (!log || !move?.id || log.commitments.some((item) => item.id === move.id)) return;
-  log.commitments.push(structuredClone(move));
+}
+
+function persistLiveAdjustmentMoves(moves) {
+  const additions = (moves || []).filter((move) => move?.id);
+  if (!additions.length) return;
+  const log = liveAdjustmentLog();
+  if (!log) return;
+  const existingIds = new Set(log.commitments.map((move) => move.id));
+  const freshMoves = additions.filter((move) => !existingIds.has(move.id));
+  if (!freshMoves.length) return;
+  log.commitments.push(...structuredClone(freshMoves));
+  const usedAt = new Date().toISOString();
+  new Set(freshMoves.map((move) => move.origin_stash_id).filter(Boolean)).forEach((stashId) => {
+    markMoveStashEntryUsed(state, stashId, usedAt);
+  });
   const currentMove = log.commitments.find((item) => item.id === log.first_move_id && !item.completed);
   if (!currentMove) {
-    log.first_move_id = move.id;
-    log.first_action = move.description || "";
+    log.first_move_id = freshMoves[0].id;
+    log.first_action = freshMoves[0].description || "";
   }
+  syncDailyLogCapacity(log);
+  saveState();
+}
+
+function persistLiveAdjustmentMove(move) {
+  persistLiveAdjustmentMoves([move]);
+}
+
+function persistLiveAdjustmentSourceRemoval(stashId, removedIds, options = {}) {
+  const log = liveAdjustmentLog();
+  if (!log || !stashId || !removedIds?.size) return;
+  const savedMoves = log.commitments.filter((move) => removedIds.has(move.id));
+  if (!savedMoves.length || savedMoves.some((move) => move.completed)) return;
+  log.commitments = log.commitments.filter((move) => !removedIds.has(move.id));
+  const remainingSourceMoves = log.commitments.filter((move) => move.origin_stash_id === stashId);
+  if (options.recordRoutineSkip && !remainingSourceMoves.some((move) => move.completed)) {
+    log.skipped_routine_ids ||= [];
+    if (!log.skipped_routine_ids.includes(stashId)) log.skipped_routine_ids.push(stashId);
+  }
+  if (!remainingSourceMoves.length) {
+    const source = state.moveStash?.find((entry) => entry.id === stashId);
+    if (source && moveStashEntryUsedOnDate(source, selectedDate)) source.last_used_at = "";
+  }
+  const nextMove = log.commitments.find((move) => !move.completed) || log.commitments[0];
+  log.first_move_id = nextMove?.id || "";
+  log.first_action = nextMove?.description || "";
   syncDailyLogCapacity(log);
   saveState();
 }
@@ -7006,6 +7202,26 @@ function renderPlanningCapacityScale(status) {
         <span class="${status.activeIndex === 1 ? "is-current" : ""}"><strong>${status.tiers[1].points}</strong> Full</span>
         <span class="${status.activeIndex === 2 ? "is-current" : ""}"><strong>${status.tiers[2].points}</strong> Limit</span>
       </div>
+    </div>
+  `;
+}
+
+function renderPlanningFooterCapacity(status, options = {}) {
+  const fill = Math.min(100, (status.allocated / Math.max(1, status.ceiling)) * 100);
+  const baselineStop = (status.tiers[0].points / status.ceiling) * 100;
+  const fullStop = (status.tiers[1].points / status.ceiling) * 100;
+  const capacityBlocked = Boolean(options.overflow || ritualDraft.capacity_block_message);
+  const blockedMessage = options.overflow
+    ? `${options.overflow} ${options.overflow === 1 ? "point" : "points"} over your limit. Remove or resize a Move to continue.`
+    : ritualDraft.capacity_block_message || (options.needsFirstMove ? "Pick at least one Move." : "");
+  const style = `--capacity-fill:${fill.toFixed(2)}%; --capacity-baseline:${baselineStop.toFixed(2)}%; --capacity-full:${fullStop.toFixed(2)}%`;
+  return `
+    <div class="ritual-footer-capacity planning-capacity-${status.tier.tone} ${capacityBlocked ? "is-blocked" : ""}" style="${style}">
+      <div class="planning-budget-track ${status.over ? "is-over" : ""}" role="meter" aria-label="Daily capacity used" aria-valuemin="0" aria-valuemax="${status.ceiling}" aria-valuenow="${Math.min(status.allocated, status.ceiling)}" aria-valuetext="${status.allocated} points planned. ${status.tier.label}. Limit ${status.ceiling} points.">
+        <span class="planning-budget-track-fill" aria-hidden="true"></span>
+        <span class="planning-budget-track-marker" aria-hidden="true"></span>
+      </div>
+      ${blockedMessage ? `<span class="visually-hidden" role="alert">${escapeHtml(blockedMessage)}</span>` : ""}
     </div>
   `;
 }
@@ -7517,6 +7733,30 @@ function initializeProjectSelect(picker) {
   });
 }
 
+function horizontalWheelDelta(event, scrollArea) {
+  if (Math.abs(event.deltaX) >= Math.abs(event.deltaY)) return 0;
+  const rawDelta = event.deltaY;
+  if (!rawDelta) return 0;
+  const deltaModeScale = event.deltaMode === 1
+    ? 16
+    : event.deltaMode === 2
+      ? Math.max(1, scrollArea.clientWidth)
+      : 1;
+  return rawDelta * deltaModeScale;
+}
+
+function horizontalWheelTarget(delta, scrollArea, rtl = false) {
+  const maxScrollLeft = Math.max(0, scrollArea.scrollWidth - scrollArea.clientWidth);
+  if (!maxScrollLeft) return null;
+  const logicalScrollLeft = Math.max(0, Math.min(
+    maxScrollLeft,
+    rtl ? -scrollArea.scrollLeft : scrollArea.scrollLeft,
+  ));
+  const nextLogicalScrollLeft = Math.max(0, Math.min(maxScrollLeft, logicalScrollLeft + delta));
+  if (Math.abs(nextLogicalScrollLeft - logicalScrollLeft) < 0.5) return null;
+  return rtl ? -nextLogicalScrollLeft : nextLogicalScrollLeft;
+}
+
 function bindEvents(options = {}) {
   const { autoFocus = true } = options;
   bindCompletionReef();
@@ -7529,13 +7769,13 @@ function bindEvents(options = {}) {
   document.querySelectorAll("[data-horizontal-wheel-scroll]").forEach((scrollArea) => {
     scrollArea.addEventListener("wheel", (event) => {
       if (event.ctrlKey || scrollArea.scrollWidth <= scrollArea.clientWidth) return;
-      const delta = Math.abs(event.deltaY) >= Math.abs(event.deltaX) ? event.deltaY : event.deltaX;
+      const delta = horizontalWheelDelta(event, scrollArea);
       if (!delta) return;
-      const previousScrollLeft = scrollArea.scrollLeft;
-      const direction = getComputedStyle(scrollArea).direction === "rtl" ? -1 : 1;
-      scrollArea.scrollLeft += delta * direction;
-      if (scrollArea.scrollLeft === previousScrollLeft) return;
+      const rtl = getComputedStyle(scrollArea).direction === "rtl";
+      const nextScrollLeft = horizontalWheelTarget(delta, scrollArea, rtl);
+      if (nextScrollLeft == null) return;
       event.preventDefault();
+      scrollArea.scrollLeft = nextScrollLeft;
     }, { passive: false });
   });
 
@@ -7843,13 +8083,13 @@ function bindEvents(options = {}) {
   });
 
   const planningStepTabs = [...document.querySelectorAll("[data-ritual-step-tab]")];
-  const selectPlanningStep = (tab, focus = false) => {
+  const selectPlanningStep = (tab) => {
     const nextStep = Number(tab.dataset.ritualStepTab);
     if (!Number.isInteger(nextStep) || nextStep === ritualStep) return;
+    pendingPlanningStageFocus = `[data-ritual-step-tab="${nextStep}"]`;
     changeRitualStep(() => {
       ritualStep = nextStep;
     });
-    if (focus) restoreFocus(`[data-ritual-step-tab="${nextStep}"]`, { preventScroll: true });
   };
   planningStepTabs.forEach((tab, index) => {
     tab.addEventListener("click", () => selectPlanningStep(tab));
@@ -7860,8 +8100,12 @@ function bindEvents(options = {}) {
         ? 0
         : event.key === 'End'
           ? planningStepTabs.length - 1
-          : (index + (event.key === 'ArrowRight' ? 1 : -1) + planningStepTabs.length) % planningStepTabs.length;
-      selectPlanningStep(planningStepTabs[nextIndex], true);
+          : (() => {
+            const rtl = getComputedStyle(tab.closest("[data-planning-stage-nav]") || tab.parentElement).direction === "rtl";
+            const movesForward = event.key === (rtl ? 'ArrowLeft' : 'ArrowRight');
+            return (index + (movesForward ? 1 : -1) + planningStepTabs.length) % planningStepTabs.length;
+          })();
+      selectPlanningStep(planningStepTabs[nextIndex]);
     });
   });
 
@@ -9455,18 +9699,12 @@ function syncPlanningRingDetails() {
 function initializePersonaCurrent() {
   const current = document.querySelector("[data-persona-current]");
   if (!current) {
-    selectedPersonaCurrentId = "";
     previewedPersonaCurrentId = "";
     return;
   }
   const targets = [...current.querySelectorAll(".persona-current-key[data-persona-current-target]")];
-  const layers = [...current.querySelectorAll("[data-persona-current-layer]")];
-  const personaIds = new Set(layers.map((layer) => layer.dataset.personaCurrentLayer));
-  if (!personaIds.has(selectedPersonaCurrentId)) selectedPersonaCurrentId = "";
   previewedPersonaCurrentId = "";
   syncPersonaCurrentSelection();
-  document.removeEventListener("click", clearPersonaCurrentSelectionOnOutsideClick);
-  document.addEventListener("click", clearPersonaCurrentSelectionOnOutsideClick);
   targets.forEach((target) => {
     const preview = () => {
       previewedPersonaCurrentId = target.dataset.personaCurrentTarget;
@@ -9483,34 +9721,23 @@ function initializePersonaCurrent() {
     target.addEventListener("focus", preview);
     target.addEventListener("blur", clearPreview);
     target.addEventListener("click", () => {
-      const personaId = target.dataset.personaCurrentTarget;
-      selectedPersonaCurrentId = selectedPersonaCurrentId === personaId ? "" : personaId;
-      syncPersonaCurrentSelection();
+      modal = { type: "persona", id: target.dataset.personaCurrentTarget };
+      render();
     });
   });
-}
-
-function clearPersonaCurrentSelectionOnOutsideClick(event) {
-  if (!selectedPersonaCurrentId) return;
-  if (event.target instanceof Element && event.target.closest("[data-persona-current-target]")) return;
-  selectedPersonaCurrentId = "";
-  syncPersonaCurrentSelection();
 }
 
 function syncPersonaCurrentSelection() {
   const current = document.querySelector("[data-persona-current]");
   if (!current) return;
-  const emphasizedPersonaId = previewedPersonaCurrentId || selectedPersonaCurrentId;
+  const emphasizedPersonaId = previewedPersonaCurrentId;
   current.classList.toggle("has-emphasis", Boolean(emphasizedPersonaId));
   current.querySelectorAll("[data-persona-current-layer]").forEach((layer) => {
     layer.classList.toggle("is-emphasized", layer.dataset.personaCurrentLayer === emphasizedPersonaId);
   });
   current.querySelectorAll(".persona-current-key[data-persona-current-target]").forEach((button) => {
-    const isSelected = button.dataset.personaCurrentTarget === selectedPersonaCurrentId;
     const isEmphasized = button.dataset.personaCurrentTarget === emphasizedPersonaId;
-    button.classList.toggle("is-selected", isSelected);
     button.classList.toggle("is-emphasized", isEmphasized);
-    button.setAttribute("aria-pressed", String(isSelected));
   });
 }
 
@@ -10004,6 +10231,10 @@ function chooseRoutineScheduleAction(item) {
     addRoutineToToday(routineId);
     return;
   }
+  if (action === "repeat") {
+    addRoutineToToday(routineId, { allowRepeat: true });
+    return;
+  }
   if (action === "skip") {
     skipSavedRoutineForToday(routineId);
     return;
@@ -10057,6 +10288,7 @@ function closeMoveSizeShortcutMenuOnOutsidePointerDown(event) {
 function startRitual(type) {
   if (!type) return;
   activeRitual = type;
+  pendingPlanningStageFocus = "";
   ritualMoveSourceView = "projects";
   ritualStashView = "todo";
   ritualStashQuery = "";
@@ -10225,6 +10457,7 @@ function suggestedCalendarPoints(event) {
 function closeRitual() {
   clearTimeout(ritualMoveFeedbackTimer);
   activeRitual = null;
+  pendingPlanningStageFocus = "";
   ritualStep = 0;
   ritualDraft = {};
   ritualMoveSourceView = "projects";
@@ -10460,6 +10693,7 @@ function addStashedMoveToRitual(stashId) {
     mutate: () => ritualDraft.commitments.push(move),
   });
   if (!applied) return;
+  persistLiveAdjustmentMove(move);
   scheduleRitualMoveAddedFeedback(move, "stash");
   ritualDraft.queue_move_ids = ritualQueueIds();
   if (!ritualDraft.queue_move_ids.includes(move.id)) ritualDraft.queue_move_ids.push(move.id);
@@ -10480,6 +10714,7 @@ function removeStashedMoveFromRitual(stashId) {
     .map((move) => move.id));
   if (!removedIds.size) return;
   ritualDraft.commitments = (ritualDraft.commitments || []).filter((move) => !removedIds.has(move.id));
+  persistLiveAdjustmentSourceRemoval(stashId, removedIds);
   ritualDraft.queue_move_ids = (ritualDraft.queue_move_ids || []).filter((moveId) => !removedIds.has(moveId));
   ritualDraft.first_move_id = ritualQueueIds()[0] || "";
   ritualDraft.first_action = ritualQueueCommitments()[0]?.description || "";
@@ -10500,7 +10735,9 @@ function addRoutineToRitual(routineId) {
   const routine = state.moveStash?.find((entry) => entry.id === routineId && moveStashEntryKind(entry) === "routine");
   const usedOriginIds = new Set((ritualDraft.commitments || []).map((move) => move.origin_stash_id).filter(Boolean));
   const skippedToday = (ritualDraft.skipped_routine_ids || []).includes(routineId);
-  if (!routine || !routineAvailable(routine) || (!skippedToday && moveStashEntryUsedToday(routine, usedOriginIds))) return;
+  const routineCommitments = (ritualDraft.commitments || []).filter((move) => move.origin_stash_id === routineId);
+  const completedToday = routineCommitments.some((move) => move.completed);
+  if (!routine || !routineAvailable(routine) || (!completedToday && !skippedToday && moveStashEntryUsedToday(routine, usedOriginIds))) return;
   const moves = copyRoutineMovesForDate(routine, selectedDate, { idFactory: id, now: new Date().toISOString() })
     .map((move) => ({ ...move, pending_stash_use: true }));
   if (!moves.length) return;
@@ -10514,6 +10751,7 @@ function addRoutineToRitual(routineId) {
     },
   });
   if (!applied) return;
+  persistLiveAdjustmentMoves(moves);
   ritualDraft.queue_move_ids = ritualQueueIds();
   moves.forEach((move) => {
     if (!ritualDraft.queue_move_ids.includes(move.id)) ritualDraft.queue_move_ids.push(move.id);
@@ -10542,11 +10780,17 @@ function addRoutineToRitual(routineId) {
 function skipRoutineForToday(routineId) {
   const routine = state.moveStash?.find((entry) => entry.id === routineId && moveStashEntryKind(entry) === "routine");
   const routineCommitments = (ritualDraft.commitments || []).filter((move) => move.origin_stash_id === routineId);
-  if (!routine || !routineCommitments.length || routineCommitments.some((move) => move.completed)) return;
-  ritualDraft.skipped_routine_ids ||= [];
-  if (!ritualDraft.skipped_routine_ids.includes(routineId)) ritualDraft.skipped_routine_ids.push(routineId);
-  const removedIds = new Set(routineCommitments.map((move) => move.id));
+  const unfinishedCommitments = routineCommitments.filter((move) => !move.completed);
+  if (!routine || !unfinishedCommitments.length) return;
+  if (!routineCommitments.some((move) => move.completed)) {
+    ritualDraft.skipped_routine_ids ||= [];
+    if (!ritualDraft.skipped_routine_ids.includes(routineId)) ritualDraft.skipped_routine_ids.push(routineId);
+  }
+  const removedIds = new Set(unfinishedCommitments.map((move) => move.id));
   ritualDraft.commitments = (ritualDraft.commitments || []).filter((move) => !removedIds.has(move.id));
+  persistLiveAdjustmentSourceRemoval(routineId, removedIds, {
+    recordRoutineSkip: !routineCommitments.some((move) => move.completed),
+  });
   ritualDraft.queue_move_ids = (ritualDraft.queue_move_ids || []).filter((moveId) => !removedIds.has(moveId));
   ritualDraft.first_move_id = ritualQueueIds()[0] || "";
   ritualDraft.first_action = ritualQueueCommitments()[0]?.description || "";
@@ -10794,14 +11038,18 @@ function bindCompletionReef() {
   });
 }
 
-function showFloatingDataTooltip(anchor, className, title, detail) {
+function showFloatingDataTooltip(anchor, className, title, detail, options = {}) {
   const tooltip = document.createElement("div");
   tooltip.className = `data-tooltip-floating ${className}`;
   tooltip.setAttribute("role", "tooltip");
   tooltip.innerHTML = `
     <strong data-user-copy>${escapeHtml(title)}</strong>
-    <span data-user-copy>${escapeHtml(detail)}</span>
+    <span class="data-tooltip-detail">
+      ${options.detailIcon || ""}
+      <span data-user-copy>${escapeHtml(detail)}</span>
+    </span>
   `;
+  if (options.projectColor) tooltip.style.setProperty("--project-color", options.projectColor);
   document.body.appendChild(tooltip);
   const bounds = anchor.getBoundingClientRect();
   const halfWidth = tooltip.offsetWidth / 2;
@@ -10824,6 +11072,10 @@ function showMoveColumnTooltip(column) {
     "move-column-tooltip-floating",
     column.dataset.moveTitle || "Move",
     column.dataset.projectTitle || "Unassigned",
+    {
+      detailIcon: `<span class="data-tooltip-project-mark" aria-hidden="true">${railIcon("projects")}</span>`,
+      projectColor: getComputedStyle(column).getPropertyValue("--project-color").trim(),
+    },
   );
 }
 
@@ -11832,9 +12084,17 @@ function settleStashedMoveToggle(stashId) {
   });
 }
 
-function addRoutineToToday(routineId) {
+function addRoutineToToday(routineId, options = {}) {
   const routine = state.moveStash?.find((entry) => entry.id === routineId && moveStashEntryKind(entry) === "routine");
-  if (!routine || !routineAvailable(routine) || moveStashEntryUsedToday(routine)) return;
+  const currentRoutineMoves = (state.dailyLogs[selectedDate]?.commitments || [])
+    .filter((move) => move.origin_stash_id === routineId);
+  const canRepeat = routineHasCompletedRun(routine, currentRoutineMoves)
+    && !currentRoutineMoves.some((move) => !move.completed);
+  if (
+    !routine
+    || !routineAvailable(routine)
+    || (options.allowRepeat ? !canRepeat : moveStashEntryUsedToday(routine))
+  ) return;
   const addedPoints = routineMoves(routine).reduce((sum, move) => sum + Number(move.points || 0), 0);
   const focusSelector = `[data-routine-schedule-trigger="${cssEscape(routineId)}"]`;
   if (!preflightMoveStashCapacityAddition(addedPoints, focusSelector)) return;
@@ -11849,7 +12109,12 @@ function addRoutineToToday(routineId) {
   setState((draft) => {
     const source = draft.moveStash.find((entry) => entry.id === routineId && moveStashEntryKind(entry) === "routine");
     const log = draft.dailyLogs[selectedDate];
-    if (!source || !log || moveStashEntryUsedOnDate(source, selectedDate) || log.commitments.some((move) => move.origin_stash_id === routineId)) return;
+    if (!source || !log) return;
+    const savedRoutineMoves = log.commitments.filter((move) => move.origin_stash_id === routineId);
+    const repeatAllowed = routineHasCompletedRun(source, savedRoutineMoves)
+      && !savedRoutineMoves.some((move) => !move.completed);
+    const alreadyUsed = moveStashEntryUsedOnDate(source, selectedDate) || savedRoutineMoves.length > 0;
+    if (options.allowRepeat ? !repeatAllowed : alreadyUsed) return;
     const now = new Date().toISOString();
     const moves = copyRoutineMovesForDate(source, selectedDate, { idFactory: id, now });
     if (!moves.length || moves.some((move) => !activeProjects().some((project) => project.id === move.project_id))) return;
@@ -11857,7 +12122,8 @@ function addRoutineToToday(routineId) {
     syncDailyLogCapacity(log, draft.settings.typical_daily_capacity);
     log.skipped_routine_ids = (log.skipped_routine_ids || []).filter((id) => id !== routineId);
     markMoveStashEntryUsed(draft, routineId, now);
-    if (!log.first_move_id) {
+    const currentFirstMove = log.commitments.find((move) => move.id === log.first_move_id);
+    if (!log.first_move_id || !currentFirstMove || currentFirstMove.completed) {
       log.first_move_id = moves[0].id;
       log.first_action = moves[0].description;
     }
@@ -11964,11 +12230,15 @@ function completeTodayMove(commitmentId) {
 function deferTodayMove(commitmentId) {
   pendingTodayFlowTransition = captureTodayFlowTransition();
   setState((draft) => {
-    const moves = draft.dailyLogs[selectedDate].commitments;
+    const log = draft.dailyLogs[selectedDate];
+    const moves = log.commitments;
     const index = moves.findIndex((move) => move.id === commitmentId);
     if (index < 0) return;
     const [move] = moves.splice(index, 1);
     moves.push(move);
+    const nextMove = moves.find((item) => !item.completed);
+    log.first_move_id = nextMove?.id || "";
+    log.first_action = nextMove?.description || "";
   });
   requestAnimationFrame(() => document.querySelector("[data-primary-focus-action]")?.focus());
 }
@@ -12562,7 +12832,18 @@ function cssEscape(value) {
 
 function focusActiveOverlay() {
   const overlay = document.querySelector(".modal, .ritual-panel");
-  if (!overlay) return;
+  if (!overlay) {
+    pendingPlanningStageFocus = "";
+    return;
+  }
+  if (pendingPlanningStageFocus) {
+    const stageTarget = overlay.querySelector(pendingPlanningStageFocus);
+    pendingPlanningStageFocus = "";
+    if (stageTarget) {
+      stageTarget.focus({ preventScroll: true });
+      return;
+    }
+  }
   if (overlay.contains(document.activeElement) && document.activeElement !== document.body) return;
   if (overlay.classList.contains("ritual-panel")) {
     const ritualBody = overlay.querySelector(".ritual-body");
@@ -12759,9 +13040,8 @@ function handleShortcuts(event) {
       closeRitual();
       return;
     }
-    if (selectedPersonaCurrentId || previewedPersonaCurrentId) {
+    if (previewedPersonaCurrentId) {
       event.preventDefault();
-      selectedPersonaCurrentId = "";
       previewedPersonaCurrentId = "";
       syncPersonaCurrentSelection();
       return;
@@ -12789,10 +13069,14 @@ function pointValueFromKey(event) {
   }[event.key.toLowerCase()] || 0;
 }
 
+resetEntryScrollPosition();
 render();
 scheduleDateRollover();
 window.addEventListener("focus", reconcileLocalDate);
-window.addEventListener("pageshow", reconcileLocalDate);
+window.addEventListener("pageshow", () => {
+  resetEntryScrollPosition();
+  reconcileLocalDate();
+});
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") reconcileLocalDate();
 });
